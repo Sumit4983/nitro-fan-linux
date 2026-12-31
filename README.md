@@ -4,7 +4,6 @@ Fan control for Acer Nitro laptops on Linux, using the `acer_wmi` driver already
 No third-party kernel module, no raw embedded-controller writes, and Secure Boot stays on.
 
 ![Nitro Fan window](docs/screenshot.png)
-*Screenshot currently shows the v0.1 layout until updated on a live desktop.*
 
 - Live CPU/GPU temperature and fan RPM, with animated fans (animation speed is scaled down)
 - Per-fan modes: **Firmware**, **Smart** (`Balanced` / `Cool`), **Custom** (30–100%), and **Max**,

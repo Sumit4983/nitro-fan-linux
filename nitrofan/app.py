@@ -216,7 +216,7 @@ class FanWheel(Gtk.Widget):
         for texture, angle in zip(self.pictures, (0, self.angle, 0)):
             snapshot.save()
             snapshot.rotate(angle)
-            snapshot.append_scaled_texture(texture, Gsk.ScalingFilter.BILINEAR, area)
+            snapshot.append_scaled_texture(texture, Gsk.ScalingFilter.LINEAR, area)
             snapshot.restore()
 
 

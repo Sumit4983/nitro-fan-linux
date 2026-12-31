@@ -11,6 +11,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - An unexpected error no longer ends heat protection silently: both fans go to Max and the app keeps running.
 - The suspend/resume reset now works: the clock includes time spent suspended.
+- The fan pictures are drawn again: the window used a GTK scaling filter name that does not exist.
 - CI now checks the shell syntax of `uninstall.sh`, not only `install.sh`.
 
 ## [0.2.0]
