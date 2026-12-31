@@ -3,10 +3,11 @@
 All notable changes to Nitro Fan for Linux are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.1]
 
 ### Added
 - Crash guard process that returns the fans to the firmware if the app crashes or is killed.
+- Automated tag-triggered GitHub Release workflow (`.github/workflows/release.yml`) validating tag, `__version__`, and changelog notes before publishing.
 
 ### Fixed
 - An unexpected error no longer ends heat protection silently: both fans go to Max and the app keeps running.
