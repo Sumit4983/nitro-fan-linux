@@ -24,7 +24,7 @@ Run the checks before opening a pull request:
 ```sh
 python3 -m unittest discover -s tests -t . -v
 python3 -m py_compile nitrofan/*.py tests/*.py data/nitro-fan
-sh -n install.sh uninstall.sh
+sh -n install.sh && sh -n uninstall.sh
 shellcheck install.sh uninstall.sh
 desktop-file-validate data/io.github.sumit4983.NitroFan.desktop
 udevadm verify data/70-nitro-fan.rules

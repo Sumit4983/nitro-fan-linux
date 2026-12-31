@@ -35,7 +35,7 @@ When switching a fan's mode via `set_mode()` (or loading a different mode from `
 
 ## Formulas
 
-All timing uses a monotonic clock (`time.monotonic` by default; injectable via `Fans(clock=...)` for deterministic testing).
+All timing uses a monotonic clock that includes suspend (`CLOCK_BOOTTIME` by default; injectable via `Fans(clock=...)` for deterministic testing).
 
 ### 1. Rolling 10-Second Average
 On each `sample()` (nominal interval `SAMPLE_SECONDS = 2`):
