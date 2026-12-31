@@ -1,0 +1,7 @@
+#!/usr/bin/python3
+import sys
+
+sys.path.insert(0, "/usr/local/lib/nitro-fan")
+from nitrofan.app import main
+
+main()

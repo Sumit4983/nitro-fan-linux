@@ -1,0 +1,75 @@
+name: Laptop model report
+description: Share test results for an Acer laptop model.
+labels: ["hardware-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please read `CONTRIBUTING.md` before running `./install.sh --force`.
+        Report observed behavior honestly, including anything that stopped working.
+  - type: input
+    id: product_name
+    attributes:
+      label: Model (`product_name`)
+      description: Output of `cat /sys/class/dmi/id/product_name`.
+      placeholder: "Nitro AN515-52"
+    validations:
+      required: true
+  - type: input
+    id: bios_version
+    attributes:
+      label: BIOS version
+      description: Output of `cat /sys/class/dmi/id/bios_version`.
+      placeholder: "V1.28"
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel (`uname -r`)
+      placeholder: "7.0.0-generic"
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution
+      placeholder: "Ubuntu 24.04"
+    validations:
+      required: true
+  - type: textarea
+    id: rpms
+    attributes:
+      label: Observed RPMs across modes
+      description: Include both fans (`fan1_input`, `fan2_input`) and confirm Quit returns to Firmware control.
+      placeholder: |
+        Firmware:
+        Smart (Balanced / Cool):
+        Custom (30% / 70% / 100%):
+        Max:
+        Quit returns to Firmware: yes/no
+    validations:
+      required: true
+  - type: textarea
+    id: dual_fan
+    attributes:
+      label: Dual-fan sysfs check
+      description: Confirm both `pwm1_enable` and `pwm2_enable` exist under `/sys/devices/platform/acer-wmi/hwmon/hwmon*/`.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: wireless_backlight
+    attributes:
+      label: Wireless and backlight check
+      description: Confirm Wi-Fi, Bluetooth, rfkill, and screen/keyboard backlight still work with `force_caps=0x1c00`.
+    validations:
+      required: true
+  - type: textarea
+    id: platform_profile
+    attributes:
+      label: "`/sys/firmware/acpi/platform_profile` check"
+      description: Output of `cat /sys/firmware/acpi/platform_profile` (note if it returns `EIO` / Input/output error).
+      render: shell
+    validations:
+      required: true

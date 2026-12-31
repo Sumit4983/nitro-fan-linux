@@ -1,0 +1,52 @@
+name: Bug report
+description: Report incorrect fan behavior, crashes, or installer issues.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Nitro Fan version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: distro_kernel
+    attributes:
+      label: Distro and kernel
+      description: Output of `uname -r` and your Debian/Ubuntu release.
+      placeholder: "Ubuntu 24.04 / 6.8.0-generic"
+    validations:
+      required: true
+  - type: input
+    id: model_bios
+    attributes:
+      label: Laptop model and BIOS version
+      description: From `/sys/class/dmi/id/product_name` and `/sys/class/dmi/id/bios_version`.
+      placeholder: "Nitro AN515-52 / V1.28"
+    validations:
+      required: true
+  - type: input
+    id: mode_profile
+    attributes:
+      label: Active fan mode and Smart profile
+      placeholder: "Smart (Balanced), Firmware, Custom (70%), or Max"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Banner or stderr output
+      description: Paste any warning banner shown in the app or terminal output.
+      render: text
+    validations:
+      required: false

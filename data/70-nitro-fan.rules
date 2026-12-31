@@ -1,0 +1,3 @@
+# Lets members of the sudo group set fan speed without a password.
+# Assumes Debian/Ubuntu's sudo group exists; adjust the group name on other distros.
+ACTION=="add|change", SUBSYSTEM=="hwmon", DEVPATH=="*/acer-wmi/hwmon/*", ATTR{name}=="acer", RUN+="/bin/sh -c 'for f in pwm1 pwm2 pwm1_enable pwm2_enable; do p=\"/sys$$DEVPATH/$$f\"; if [ -e \"$$p\" ]; then chgrp sudo \"$$p\" && chmod g+w \"$$p\"; fi; done'"

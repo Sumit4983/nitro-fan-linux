@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nitro Fan
+Comment=Fan control for Acer Nitro laptops
+Exec=/usr/local/bin/nitro-fan
+Icon=io.github.sumit4983.NitroFan
+Categories=Settings;HardwareSettings;
+Keywords=fan;nitro;acer;thermal;cooling;
