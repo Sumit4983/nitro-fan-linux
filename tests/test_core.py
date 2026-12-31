@@ -1,6 +1,11 @@
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from nitrofan.core import (
     AUTO,
@@ -15,6 +20,7 @@ from nitrofan.core import (
     SMART,
     SUSPEND_RESET_S,
     Fans,
+    boottime,
 )
 
 
@@ -401,6 +407,44 @@ class SafetyPolicy(unittest.TestCase):
         self.assertEqual(d1.slope_c_per_s, 0.0)
         self.assertEqual(d1.applied_mode, AUTO)
         self.assertEqual(d1.reason, "firmware_idle")
+
+    def test_default_clock_counts_time_spent_suspended(self):
+        self.assertIs(Fans(self.root).clock, boottime)
+        with mock.patch("time.clock_gettime", return_value=42.0) as gettime:
+            self.assertEqual(boottime(), 42.0)
+        gettime.assert_called_once_with(time.CLOCK_BOOTTIME)
+
+    def test_unexpected_error_forces_max_and_next_step_recovers(self):
+        self.set_modes(CUSTOM, AUTO)
+        self.tick(60)
+        failure = RuntimeError("unexpected")
+        self.assertIs(self.fans.run_guarded(mock.Mock(side_effect=failure)), failure)
+        self.assertEqual(self.modes(), [MAX, MAX])
+        self.assertIsNone(self.fans.run_guarded(self.fans.apply))
+        self.assertEqual(self.modes(), [CUSTOM, AUTO])
+
+    def test_guard_returns_fans_to_firmware_after_sigkill(self):
+        self.set_modes(CUSTOM, MAX)
+        self.tick(60)
+        app = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time\n"
+             "from nitrofan import guard\n"
+             "g = guard.start(sys.argv[1])\n"
+             "print(g.pid, flush=True)\n"
+             "time.sleep(60)", str(self.root)],
+            stdout=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parent.parent)
+        self.addCleanup(app.stdout.close)
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        self.assertTrue(app.stdout.readline().strip().isdigit())
+        time.sleep(0.3)
+        self.assertEqual(self.modes(), [CUSTOM, MAX])
+        app.send_signal(signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while self.modes() != [AUTO, AUTO] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.modes(), [AUTO, AUTO])
 
     def test_safety_override_beats_smart_and_reports_hw_ceiling(self):
         self.set_modes(SMART, SMART)

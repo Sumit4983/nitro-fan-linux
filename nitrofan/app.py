@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import sys
+import traceback
 from collections import deque
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from .core import (
     AUTO, COOL_C, CUSTOM, HOT_C, MAX, MIN_PERCENT, PROFILES,
     SAMPLE_SECONDS, SMART, Fans,
 )
+from . import guard
 from .tray import Tray
 
 APP_ID = "io.github.sumit4983.NitroFan"
@@ -459,11 +461,19 @@ class Window(Adw.ApplicationWindow):
         return True
 
     def tick(self):
+        # GLib drops a timer whose callback raises, which would silently end heat protection
+        error = self.fans.run_guarded(self.update)
+        if error is not None:
+            traceback.print_exception(error)
+            self.banner.set_title(f"Internal error, both fans set to Max: {error}")
+            self.banner.set_revealed(True)
+        return GLib.SOURCE_CONTINUE
+
+    def update(self):
         self.fans.sample()
         self.graph.add(self.fans.cpu, self.fans.gpu)
         self.refresh()
         self.save()
-        return GLib.SOURCE_CONTINUE
 
     def set_io_error(self, message):
         self.ui_error = message or ""
@@ -619,7 +629,7 @@ class Window(Adw.ApplicationWindow):
 def main():
     app = Adw.Application(application_id=APP_ID)
     background = "--background" in sys.argv[1:]
-    fans = window = tray = None
+    fans = window = tray = crash_guard = None
 
     def on_autostart(action, value):
         try:
@@ -647,7 +657,11 @@ def main():
             fans.set_low_memory(enabled)
 
     def startup(app):
-        nonlocal fans
+        nonlocal fans, crash_guard
+        try:
+            crash_guard = guard.start()
+        except OSError as error:
+            print(f"nitro-fan: could not start the crash guard: {error}", file=sys.stderr)
         fans = Fans()
         fans.load(SETTINGS)
         hide_action = Gio.SimpleAction.new("hide", None)

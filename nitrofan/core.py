@@ -18,7 +18,7 @@ SAMPLE_SECONDS = 2
 MIN_PERCENT = 30
 FANS = (1, 2)
 
-# Smart controller and safety timing (monotonic seconds)
+# Smart controller and safety timing (seconds since boot, including suspend)
 AVERAGE_WINDOW_S = 10.0
 SLOPE_WINDOW_S = 20.0
 SLOPE_MIN_DT_S = 6.0
@@ -53,6 +53,11 @@ class Decision:
     slope_c_per_s: float
     hold_remaining_s: float
     at_hw_ceiling: bool
+
+
+def boottime():
+    """Monotonic seconds including suspend, which time.monotonic() leaves out on Linux."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def _text(path):
@@ -103,7 +108,7 @@ def _curve_percent(temp_c, points):
 
 
 class Fans:
-    def __init__(self, sys_root="/sys", clock=time.monotonic):
+    def __init__(self, sys_root="/sys", clock=boottime):
         self.sys = Path(sys_root)
         self.clock = clock
         self.hot = False
@@ -486,11 +491,8 @@ class Fans:
                         (d / f"pwm{fan}").write_text(duty)
         except OSError:
             # a half-applied custom speed could be too slow, so fail towards max
+            self.force_max()
             for fan in FANS:
-                try:
-                    (d / f"pwm{fan}_enable").write_text(MAX)
-                except OSError:
-                    pass
                 prev = self.decisions[fan]
                 self.decisions[fan] = Decision(
                     fan=fan,
@@ -505,6 +507,26 @@ class Fans:
                     at_hw_ceiling=prev.at_hw_ceiling,
                 )
             raise
+
+    def force_max(self):
+        """Set every fan to max, as far as the driver allows. Never raises OSError."""
+        d = self.device()
+        if not d:
+            return
+        for fan in FANS:
+            try:
+                (d / f"pwm{fan}_enable").write_text(MAX)
+            except OSError:
+                pass
+
+    def run_guarded(self, step):
+        """Run step. If it fails unexpectedly, force max and return the error instead of raising."""
+        try:
+            step()
+        except Exception as error:
+            self.force_max()
+            return error
+        return None
 
     def restore(self):
         """Hand the fans back to the firmware."""

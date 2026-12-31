@@ -87,6 +87,8 @@ The installer asks for `sudo` and copies files from your clone into system folde
 | CPU, or GPU when it reports a temperature, averages 85°C or more over 10 seconds | Max fans for at least 30 seconds, until the average is below 75°C |
 | CPU temperature cannot be read | Max fans |
 | Writing a fan setting fails | Both fans are set to max, as far as the driver allows |
+| Unexpected error inside the app | Both fans are set to max, and the app tries again 2 seconds later |
+| App crashed or killed (`SIGKILL`) | A separate guard process gives control back to the laptop's firmware |
 | Window closed | The app keeps running, with your settings and this protection |
 | App quit, or stopped by SIGINT/SIGTERM/SIGHUP | The laptop's firmware controls the fans again; the app's protection is off |
 | Custom slider | Cannot go below 30% |
@@ -104,8 +106,9 @@ CPU temperatures are read from `coretemp` (Intel) or `k10temp` (AMD) hwmon senso
 - Fan speed cannot push fans past the hardware ceiling (~6122 RPM on AN515-52). If CPU temperature
   stays at or above 85°C at Max, software fan control has no headroom left; clean vents, replace
   thermal paste, improve airflow, or lower workload/power limits.
-- The protection runs only while the app is running. If the app is killed with `SIGKILL` or crashes
-  hard, the last fan mode stays. Reopen the app and quit it, or reboot.
+- The protection runs only while the app is running. If the app crashes or is killed with `SIGKILL`,
+  a small guard process returns the fans to the firmware. If the guard is killed too, the last fan
+  mode stays: reopen the app and quit it, or reboot.
 - The installer replaces the capabilities `acer_wmi` detects (`force_caps=0x1c00`), so other
   features of that driver, such as wireless or backlight handling, may stop working. Reading
   `/sys/firmware/acpi/platform_profile` may also return `EIO` (Input/output error) on some models
@@ -122,6 +125,7 @@ CPU temperatures are read from `coretemp` (Intel) or `k10temp` (AMD) hwmon senso
 |---|---|
 | [nitrofan/core.py](nitrofan/core.py) | sysfs access, Smart cooling engine, and safety policy |
 | [nitrofan/app.py](nitrofan/app.py) | GTK window, live details, and fan animation |
+| [nitrofan/guard.py](nitrofan/guard.py) | returns the fans to the firmware if the app dies |
 | [nitrofan/tray.py](nitrofan/tray.py) | system tray icon (StatusNotifierItem / dbusmenu) |
 | [data/](data) | launcher, desktop entry, icon, driver options, udev rule |
 | [docs/COOLING.md](docs/COOLING.md) | Smart cooling state machine, formulas, and hardware limits |
