@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest an improvement to cooling logic, UI, safety, or hardware support.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What issue are you hitting today or what workflow could be better?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, or CLI change you would like.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or other approaches you considered.
+    validations:
+      required: false
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model (if hardware-specific)
+      placeholder: "Nitro AN515-52"
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Safety / scope notes
+      options:
+        - label: Keeps safe default behavior (opt-in for any aggressive cooling or power changes)
+        - label: Does not require raw embedded-controller writes or third-party kernel modules
