@@ -3,6 +3,18 @@
 All notable changes to Nitro Fan for Linux are documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2]
+
+### Added
+- Secondary chassis/system temperature monitoring (`temp3_input`) with a 10-second rolling average (`sys_t`, `sys_avg`, cleared on suspend), displayed inside **Cooling details**.
+- Opt-in two-stage CPU power step-down (`PowerMitigator`, `"power_mitigate": false` by default, menu toggle **Step down CPU power at ceiling**): Stage 1 sets `EPP=balance_power` at hardware ceiling; Stage 2 (after 30s) sets `no_turbo=1` and `EPP=power` (fallback `balance_power`), with rollback on partial write errors and 30s retry backoff.
+- Crash guard (`nitrofan/guard.py`) recovery for `~/.config/nitro-fan/power-state.json` on crash/`SIGKILL`, restricting restored paths to `no_turbo` and `energy_performance_preference` under `sys_root/devices/system/cpu`.
+- Regression tests covering `temp3_input` tracking, two-stage power step-down, partial-write rollback/backoff, suspend/quit recovery, and crash-guard path confinement.
+
+### Changed
+- Documented `temp3_input` monitoring, opt-in two-stage power step-down, crash-guard recovery, and default udev privilege boundaries in [docs/COOLING.md](docs/COOLING.md).
+- Added `.agents/` to `.gitignore`.
+
 ## [0.2.1]
 
 ### Added
