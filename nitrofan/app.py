@@ -49,6 +49,7 @@ from .tray import Tray
 
 APP_ID = "io.github.sumit4983.NitroFan"
 SETTINGS = Path(GLib.get_user_config_dir()) / "nitro-fan/settings.json"
+POWER_STATE = Path(GLib.get_user_config_dir()) / "nitro-fan/power-state.json"
 AUTOSTART = Path(GLib.get_user_config_dir()) / f"autostart/{APP_ID}.desktop"
 AUTOSTART_ENTRY = """[Desktop Entry]
 Type=Application
@@ -414,6 +415,9 @@ class Window(Adw.ApplicationWindow):
                                css_classes=["caption", "monospace"])
             self.detail_labels[number] = detail
             details_box.append(detail)
+        self.sys_detail_label = Gtk.Label(xalign=0, selectable=True, wrap=True,
+                                          css_classes=["caption", "monospace"])
+        details_box.append(self.sys_detail_label)
         details_box.append(Gtk.Label(
             label="Algorithm math & limits: docs/COOLING.md",
             xalign=0, css_classes=["caption", "dim-label"]))
@@ -424,6 +428,7 @@ class Window(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Start at login", "app.autostart")
         menu.append("Low-memory mode", "app.low_memory")
+        menu.append("Step down CPU power at ceiling", "app.power_mitigate")
         menu.append("Hide to tray (keeps running)", "app.hide")
         menu.append("Quit app (return fans to firmware)", "app.quit")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
@@ -493,8 +498,14 @@ class Window(Adw.ApplicationWindow):
         self.save()
         self._update_banner(self.fans.device() is not None)
 
+    def set_power_mitigate(self, enabled):
+        self.fans.set_power_mitigate(enabled)
+        self.save()
+        self._update_banner(self.fans.device() is not None)
+
     def save(self):
-        current = (dict(self.fans.mode), dict(self.fans.percent), self.fans.profile, self.fans.low_memory)
+        current = (dict(self.fans.mode), dict(self.fans.percent),
+                   self.fans.profile, self.fans.low_memory, self.fans.power_mitigate)
         if current != self.saved:
             try:
                 self.fans.save(SETTINGS)
@@ -545,8 +556,12 @@ class Window(Adw.ApplicationWindow):
             message = f"Could not set the fans: {self.apply_error}"
         elif fans.boosting and fans.cpu is None:
             message = "No CPU temperature reading: both fans forced to Max."
+        elif fans.power_mitigating:
+            stage_desc = "EPP balance_power" if fans.power.stage == 1 else "turbo off + EPP power"
+            message = f"At hardware max RPM: CPU power stepped down (stage {fans.power.stage}: {stage_desc}) until below {COOL_C}°C."
         elif any(d.at_hw_ceiling for d in fans.decisions.values()):
-            message = "At hardware maximum RPM: sustained high temperature cannot be reduced further by fan speed alone."
+            extra = f" Power step-down failed: {fans.power_mitigate_error}" if fans.power_mitigate_error else ""
+            message = f"At hardware maximum RPM: sustained high temperature cannot be reduced further by fan speed alone.{extra}"
         elif fans.boosting:
             message = f"Heat protection active (10s avg ≥ {HOT_C}°C): both fans forced to Max until below {COOL_C}°C."
         elif self.save_error:
@@ -591,10 +606,21 @@ class Window(Adw.ApplicationWindow):
             self.apply_error = error
         self._update_banner(available)
 
-        cpu, gpu = fans.cpu, fans.gpu
-        self.temp.set_label(f"CPU {cpu}°C" if cpu is not None else "CPU --")
+        cpu, gpu, sys_t = fans.cpu, fans.gpu, fans.sys_t
+        label_text = f"CPU {cpu}°C" if cpu is not None else "CPU --"
         if gpu is not None:
-            self.temp.set_label(f"{self.temp.get_label()}   GPU {gpu}°C")
+            label_text = f"{label_text}   GPU {gpu}°C"
+        self.temp.set_label(label_text)
+        sys_avg = f"{fans.sys_avg:.1f}°C" if fans.sys_avg is not None else "--"
+        sys_cur = f"{sys_t}°C" if sys_t is not None else "--"
+        if fans.power_mitigating:
+            mit_state = f"stage {fans.power.stage}"
+        else:
+            mit_state = "on" if fans.power_mitigate else "off"
+        if fans.power_mitigate_error:
+            mit_state = f"{mit_state} ({fans.power_mitigate_error})"
+        self.sys_detail_label.set_label(
+            f"System (temp3): {sys_cur}  10s avg={sys_avg}  Power step-down={mit_state}")
         for number, name, wheel, label, override, mode_buttons in zip(
                 (1, 2), ("CPU fan", "GPU fan"),
                 self.wheels, self.rpm_labels, self.override_labels, self.buttons):
@@ -656,13 +682,21 @@ def main():
         elif fans is not None:
             fans.set_low_memory(enabled)
 
+    def on_power_mitigate(action, value):
+        enabled = value.get_boolean()
+        action.set_state(value)
+        if window is not None:
+            window.set_power_mitigate(enabled)
+        elif fans is not None:
+            fans.set_power_mitigate(enabled)
+
     def startup(app):
         nonlocal fans, crash_guard
         try:
-            crash_guard = guard.start()
+            crash_guard = guard.start(power_state_path=POWER_STATE)
         except OSError as error:
             print(f"nitro-fan: could not start the crash guard: {error}", file=sys.stderr)
-        fans = Fans()
+        fans = Fans(power_state_path=POWER_STATE)
         fans.load(SETTINGS)
         hide_action = Gio.SimpleAction.new("hide", None)
         hide_action.connect("activate", lambda *_: window.on_close(None) if window is not None else None)
@@ -678,6 +712,10 @@ def main():
             "low_memory", None, GLib.Variant.new_boolean(fans.low_memory))
         low_memory.connect("change-state", on_low_memory)
         app.add_action(low_memory)
+        power_mitigate = Gio.SimpleAction.new_stateful(
+            "power_mitigate", None, GLib.Variant.new_boolean(fans.power_mitigate))
+        power_mitigate.connect("change-state", on_power_mitigate)
+        app.add_action(power_mitigate)
         Gtk.Window.set_default_icon_name(APP_ID)
         provider = Gtk.CssProvider()
         provider.load_from_string(CSS)

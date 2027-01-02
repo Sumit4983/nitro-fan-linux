@@ -15,6 +15,8 @@ from nitrofan.core import (
     HOLD_SECONDS,
     MAX,
     MAX_HOLD_S,
+    POWER_RETRY_BACKOFF_S,
+    POWER_STAGE2_HOLD_S,
     PROFILES,
     SAMPLE_SECONDS,
     SMART,
@@ -543,6 +545,179 @@ class SafetyPolicy(unittest.TestCase):
             path.write_text(bad)
             again.load(path)
             self.assertTrue(again.low_memory)
+
+    def test_sys_temp_tracks_temp3_and_resets_after_suspend(self):
+        (self.dev / "temp3_input").write_text("56000")
+        self.tick(50)
+        self.assertEqual(self.fans.sys_t, 56)
+        self.assertAlmostEqual(self.fans.sys_avg, 56.0, delta=0.1)
+        (self.dev / "temp3_input").write_text("78000")
+        self.tick(80)
+        self.assertEqual(self.fans.sys_t, 78)
+        self.assertAlmostEqual(self.fans.sys_avg, 67.0, delta=0.1)
+        # Suspend jump clears rolling average before recording new reading
+        (self.dev / "temp3_input").write_text("50000")
+        self.tick(50, dt=SUSPEND_RESET_S + 5.0)
+        self.assertEqual(self.fans.sys_t, 50)
+        self.assertAlmostEqual(self.fans.sys_avg, 50.0, delta=0.1)
+
+    def test_power_mitigate_steps_down_at_ceiling_and_restores_on_cool_or_disable(self):
+        no_turbo = self.root / "devices/system/cpu/intel_pstate/no_turbo"
+        no_turbo.parent.mkdir(parents=True)
+        no_turbo.write_text("0")
+        epp = self.root / "devices/system/cpu/cpu0/cpufreq/energy_performance_preference"
+        epp.parent.mkdir(parents=True)
+        epp.write_text("balance_performance")
+        (epp.parent / "energy_performance_available_preferences").write_text(
+            "default performance balance_performance balance_power power")
+        state_file = self.root / "power-state.json"
+        self.fans.power.state_path = state_file
+
+        self.set_modes(SMART, SMART)
+        self.fans.set_power_mitigate(True)
+        self.at(88, samples=6, gpu=45)
+        self.assertFalse(self.fans.power_mitigating)
+        start = self.fans.ceiling_since
+        while self.clock() - start < CEILING_HOLD_S:
+            self.tick(88, gpu=45)
+        # Stage 1: balance_power, turbo still enabled
+        self.assertTrue(self.fans.power_mitigating)
+        self.assertEqual(self.fans.power.stage, 1)
+        self.assertEqual(no_turbo.read_text(), "0")
+        self.assertEqual(epp.read_text(), "balance_power")
+        self.assertTrue(state_file.exists())
+
+        # Stage 2 after POWER_STAGE2_HOLD_S: turbo off + EPP power
+        stage1_t = self.fans.power.stage_since
+        while self.clock() - stage1_t < POWER_STAGE2_HOLD_S:
+            self.tick(88, gpu=45)
+        self.assertEqual(self.fans.power.stage, 2)
+        self.assertEqual(no_turbo.read_text(), "1")
+        self.assertEqual(epp.read_text(), "power")
+
+        # Cooling below COOL_C after HOLD_SECONDS restores original values
+        self.at(70, samples=int(HOLD_SECONDS // SAMPLE_SECONDS) + 2, gpu=45)
+        self.assertFalse(self.fans.power_mitigating)
+        self.assertEqual(self.fans.power.stage, 0)
+        self.assertEqual(no_turbo.read_text(), "0")
+        self.assertEqual(epp.read_text(), "balance_performance")
+        self.assertFalse(state_file.exists())
+
+        # Re-engage stage 1 and verify disabling power_mitigate restores immediately
+        self.at(88, samples=6, gpu=45)
+        start = self.fans.ceiling_since
+        while self.clock() - start < CEILING_HOLD_S:
+            self.tick(88, gpu=45)
+        self.assertEqual(self.fans.power.stage, 1)
+        self.fans.set_power_mitigate(False)
+        self.assertFalse(self.fans.power_mitigating)
+        self.assertEqual(epp.read_text(), "balance_performance")
+        self.assertFalse(state_file.exists())
+
+    def test_power_mitigate_rolls_back_partial_write_and_backs_off(self):
+        epp0 = self.root / "devices/system/cpu/cpu0/cpufreq/energy_performance_preference"
+        epp1 = self.root / "devices/system/cpu/cpu1/cpufreq/energy_performance_preference"
+        epp0.parent.mkdir(parents=True)
+        epp1.parent.mkdir(parents=True)
+        epp0.write_text("balance_performance")
+        epp1.write_text("balance_performance")
+
+        orig_write_text = Path.write_text
+
+        def fail_epp1(path_self, data, *args, **kwargs):
+            if path_self == epp1:
+                raise PermissionError(13, "Permission denied", str(path_self))
+            return orig_write_text(path_self, data, *args, **kwargs)
+
+        self.set_modes(SMART, SMART)
+        self.fans.set_power_mitigate(True)
+        self.at(88, samples=6, gpu=45)
+        start = self.fans.ceiling_since
+        with mock.patch.object(Path, "write_text", fail_epp1):
+            while self.clock() - start < CEILING_HOLD_S:
+                self.tick(88, gpu=45)
+        # Rolled back cpu0, recorded error, stayed at stage 0, backed off retry
+        self.assertFalse(self.fans.power_mitigating)
+        self.assertEqual(self.fans.power.stage, 0)
+        self.assertEqual(epp0.read_text(), "balance_performance")
+        self.assertEqual(epp1.read_text(), "balance_performance")
+        self.assertIsNotNone(self.fans.power_mitigate_error)
+        self.assertAlmostEqual(self.fans.power._retry_after, self.clock() + POWER_RETRY_BACKOFF_S, delta=0.1)
+
+    def test_power_mitigate_restores_on_restore_and_suspend(self):
+        epp = self.root / "devices/system/cpu/cpu0/cpufreq/energy_performance_preference"
+        epp.parent.mkdir(parents=True)
+        epp.write_text("balance_performance")
+        self.set_modes(SMART, SMART)
+        self.fans.set_power_mitigate(True)
+        self.at(88, samples=6, gpu=45)
+        start = self.fans.ceiling_since
+        while self.clock() - start < CEILING_HOLD_S:
+            self.tick(88, gpu=45)
+        self.assertEqual(epp.read_text(), "balance_power")
+        self.fans.restore()
+        self.assertFalse(self.fans.power_mitigating)
+        self.assertEqual(epp.read_text(), "balance_performance")
+
+        # Re-engage and verify suspend jump restores power state
+        self.at(88, samples=6, gpu=45)
+        start = self.fans.ceiling_since
+        while self.clock() - start < CEILING_HOLD_S:
+            self.tick(88, gpu=45)
+        self.assertEqual(epp.read_text(), "balance_power")
+        self.tick(50, dt=SUSPEND_RESET_S + 5.0)
+        self.assertFalse(self.fans.power_mitigating)
+        self.assertEqual(epp.read_text(), "balance_performance")
+
+    def test_guard_restores_power_state_after_sigkill_and_ignores_outside_paths(self):
+        import json
+        no_turbo = self.root / "devices/system/cpu/intel_pstate/no_turbo"
+        no_turbo.parent.mkdir(parents=True)
+        no_turbo.write_text("1")
+        outside = self.root / "outside_no_turbo"
+        outside.write_text("keep")
+        state_file = self.root / "power-state.json"
+        state_file.write_text(json.dumps({
+            str(no_turbo.resolve()): "0",
+            str(outside.resolve()): "overwrite",
+        }))
+        app = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time\n"
+             "from nitrofan import guard\n"
+             "g = guard.start(sys.argv[1], sys.argv[2])\n"
+             "print(g.pid, flush=True)\n"
+             "time.sleep(60)", str(self.root), str(state_file)],
+            stdout=subprocess.PIPE, text=True, cwd=Path(__file__).resolve().parent.parent)
+        self.addCleanup(app.stdout.close)
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        self.assertTrue(app.stdout.readline().strip().isdigit())
+        time.sleep(0.2)
+        app.send_signal(signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while no_turbo.read_text() != "0" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(no_turbo.read_text(), "0")
+        self.assertEqual(outside.read_text(), "keep")
+        self.assertFalse(state_file.exists())
+
+    def test_power_mitigate_persists_and_rejects_non_bool(self):
+        path = self.root / "config/settings.json"
+        self.assertFalse(self.fans.power_mitigate)
+        self.fans.set_power_mitigate(True)
+        self.fans.save(path)
+        again = Fans(self.root, clock=self.clock)
+        again.load(path)
+        self.assertTrue(again.power_mitigate)
+        for bad in (
+            '{"1": ["2", 70], "2": ["2", 70], "power_mitigate": "true"}',
+            '{"1": ["2", 70], "2": ["2", 70], "power_mitigate": 1}',
+            '{"1": ["2", 70], "2": ["2", 70], "power_mitigate": null}',
+        ):
+            path.write_text(bad)
+            again.load(path)
+            self.assertTrue(again.power_mitigate)
 
 
 if __name__ == "__main__":
