@@ -33,6 +33,8 @@ STEP_UP_MAX_PCT = 12
 STEP_DOWN_MAX_PCT = 8
 SUSPEND_RESET_S = 30.0
 CEILING_HOLD_S = 15.0
+POWER_STAGE2_HOLD_S = 30.0
+POWER_RETRY_BACKOFF_S = 30.0
 
 # profile -> (engage_c, release_c, ((temp_c, percent), ...))
 CURVES = {
@@ -107,21 +109,170 @@ def _curve_percent(temp_c, points):
     return 100
 
 
+class PowerMitigator:
+    """Opt-in two-stage CPU power step-down when fans are stuck at hardware max RPM.
+
+    Stage 1: EPP -> balance_power (keeps turbo bursts, lower sustained heat).
+    Stage 2: no_turbo -> 1 and EPP -> power (after POWER_STAGE2_HOLD_S in stage 1).
+    Rolls back partial writes and persists originals so guard.py can restore after SIGKILL.
+    """
+
+    def __init__(self, sys_root, state_path=None):
+        self.sys = Path(sys_root)
+        self.state_path = Path(state_path) if state_path is not None else None
+        self.enabled = False
+        self.stage = 0
+        self.stage_since = None
+        self.error = None
+        self._retry_after = 0.0
+        self._saved = {}  # Path -> original text
+
+    @property
+    def active(self):
+        return self.stage > 0
+
+    def _no_turbo_path(self):
+        return self.sys / "devices/system/cpu/intel_pstate/no_turbo"
+
+    def _epp_paths(self):
+        return sorted(self.sys.glob("devices/system/cpu/cpu*/cpufreq/energy_performance_preference"))
+
+    def _persist_state(self):
+        if self.state_path is None:
+            return
+        try:
+            if not self._saved:
+                self.state_path.unlink(missing_ok=True)
+                return
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_suffix(".new")
+            tmp.write_text(json.dumps({str(k.resolve()): v for k, v in self._saved.items()}))
+            tmp.replace(self.state_path)
+        except OSError:
+            pass
+
+    def _apply_targets(self, targets):
+        newly_saved = {}
+        try:
+            for path, value in targets:
+                cur = _text(path)
+                if cur is None or cur == value:
+                    continue
+                if path not in self._saved:
+                    newly_saved[path] = cur
+                path.write_text(value)
+                self._saved.setdefault(path, cur)
+        except OSError as error:
+            # Roll back writes from this attempt so cores never stay in a mixed state.
+            for path, prev in newly_saved.items():
+                try:
+                    path.write_text(prev)
+                except OSError:
+                    pass
+                self._saved.pop(path, None)
+            self._persist_state()
+            self.error = f"{path.name}: {error}"
+            return False
+        self._persist_state()
+        self.error = None
+        return True
+
+    def _stage_targets(self, target_stage):
+        targets = []
+        if target_stage == 1:
+            for epp in self._epp_paths():
+                avail = (_text(epp.parent / "energy_performance_available_preferences") or "").split()
+                if not avail or "balance_power" in avail:
+                    targets.append((epp, "balance_power"))
+        elif target_stage == 2:
+            no_turbo = self._no_turbo_path()
+            if no_turbo.exists():
+                targets.append((no_turbo, "1"))
+            for epp in self._epp_paths():
+                avail = (_text(epp.parent / "energy_performance_available_preferences") or "").split()
+                pref = "power" if (not avail or "power" in avail) else (
+                    "balance_power" if "balance_power" in avail else None)
+                if pref is not None:
+                    targets.append((epp, pref))
+        return targets
+
+    def set_enabled(self, enabled):
+        if not isinstance(enabled, bool):
+            return
+        self.enabled = enabled
+        self._retry_after = 0.0
+        if not enabled:
+            self.error = None
+            if self.active or self._saved:
+                self.restore()
+
+    def step(self, now, at_ceiling, can_restore):
+        if not at_ceiling:
+            self._retry_after = 0.0
+            if can_restore and (self.active or self._saved):
+                self.restore()
+            return
+        if not self.enabled or now < self._retry_after:
+            return
+        if self.stage == 0:
+            stage1_targets = self._stage_targets(1)
+            next_stage = 1 if stage1_targets else 2
+            targets = stage1_targets if next_stage == 1 else self._stage_targets(2)
+            if not targets:
+                return
+            if self._apply_targets(targets):
+                self.stage = next_stage
+                self.stage_since = now
+            else:
+                self._retry_after = now + POWER_RETRY_BACKOFF_S
+        elif self.stage == 1 and self.stage_since is not None and (now - self.stage_since) >= POWER_STAGE2_HOLD_S:
+            targets = self._stage_targets(2)
+            if not targets:
+                return
+            if self._apply_targets(targets):
+                self.stage = 2
+                self.stage_since = now
+            else:
+                self._retry_after = now + POWER_RETRY_BACKOFF_S
+
+    def restore(self):
+        errors = []
+        for path, prev in list(self._saved.items()):
+            try:
+                path.write_text(prev)
+            except OSError as error:
+                errors.append(f"{path.name}: {error}")
+            else:
+                del self._saved[path]
+        self._persist_state()
+        if not self._saved:
+            self.stage = 0
+            self.stage_since = None
+        if errors:
+            self.error = errors[0]
+        else:
+            self.error = None
+
+
 class Fans:
-    def __init__(self, sys_root="/sys", clock=boottime):
+    def __init__(self, sys_root="/sys", clock=boottime, power_state_path=None):
         self.sys = Path(sys_root)
         self.clock = clock
+        self.power = PowerMitigator(self.sys, state_path=power_state_path)
         self.hot = False
         self.hot_since = None
         self.ceiling_since = None
         self.last_sample_t = None
         self.cpu_samples = deque()
         self.gpu_samples = deque()
+        self.sys_samples = deque()
         self.safety_samples = deque()
         self.cpu_avgs = deque()
         self.gpu_avgs = deque()
         self.cpu_avg = None
         self.gpu_avg = None
+        self.sys_t = None
+        self.sys_avg = None
         self.safety_avg = None
         self.cpu_slope = 0.0
         self.gpu_slope = 0.0
@@ -168,6 +319,22 @@ class Fans:
         if isinstance(enabled, bool):
             self.low_memory = enabled
 
+    @property
+    def power_mitigate(self):
+        return self.power.enabled
+
+    @property
+    def power_mitigating(self):
+        return self.power.active
+
+    @property
+    def power_mitigate_error(self):
+        return self.power.error
+
+    def set_power_mitigate(self, enabled):
+        """Toggle opt-in CPU power step-down when fans stay at Max and temps remain hot."""
+        self.power.set_enabled(enabled)
+
     def device(self):
         # hwmonN is renumbered across reboots and driver reloads; cache until invalidated
         cached = self._device_cache
@@ -209,14 +376,24 @@ class Fans:
         value = _number(d / "temp2_input") if d else None
         return value // 1000 if value is not None and value > 0 else None
 
+    def sys_temp(self):
+        """Secondary chassis/system temperature (temp3_input) in °C, or None."""
+        d = self.device()
+        value = _number(d / "temp3_input") if d else None
+        return value // 1000 if value is not None and value > 0 else None
+
     def _reset_after_suspend(self):
+        if self.power.active or self.power._saved:
+            self.power.restore()
         self.cpu_samples.clear()
         self.gpu_samples.clear()
+        self.sys_samples.clear()
         self.safety_samples.clear()
         self.cpu_avgs.clear()
         self.gpu_avgs.clear()
         self.cpu_avg = None
         self.gpu_avg = None
+        self.sys_avg = None
         self.safety_avg = None
         self.cpu_slope = 0.0
         self.gpu_slope = 0.0
@@ -235,7 +412,11 @@ class Fans:
             self._reset_after_suspend()
         self.last_sample_t = now
 
-        self.cpu, self.gpu = self.cpu_temp(), self.gpu_temp()
+        self.cpu, self.gpu, self.sys_t = self.cpu_temp(), self.gpu_temp(), self.sys_temp()
+        if self.sys_t is not None:
+            self.sys_samples.append((now, self.sys_t))
+            _prune(self.sys_samples, now - AVERAGE_WINDOW_S)
+            self.sys_avg = _mean(self.sys_samples)
         if self.cpu is None:
             return
 
@@ -388,6 +569,9 @@ class Fans:
         low_memory = saved.get("low_memory")
         if isinstance(low_memory, bool):
             self.low_memory = low_memory
+        power_mitigate = saved.get("power_mitigate")
+        if isinstance(power_mitigate, bool):
+            self.power.set_enabled(power_mitigate)
 
     def save(self, path):
         path = Path(path)
@@ -396,6 +580,7 @@ class Fans:
         payload = {str(fan): [self.mode[fan], self.percent[fan]] for fan in FANS}
         payload["profile"] = self.profile
         payload["low_memory"] = self.low_memory
+        payload["power_mitigate"] = self.power_mitigate
         new.write_text(json.dumps(payload))
         new.replace(path)
 
@@ -461,6 +646,8 @@ class Fans:
         at_ceiling_now = (
             self.ceiling_since is not None and (now - self.ceiling_since) >= CEILING_HOLD_S
         )
+        can_restore = (not self.hot and self.cpu_avg is not None and self.cpu_avg < COOL_C)
+        self.power.step(now, at_ceiling_now, can_restore)
 
         self.decisions = {
             fan: Decision(
@@ -529,7 +716,9 @@ class Fans:
         return None
 
     def restore(self):
-        """Hand the fans back to the firmware."""
+        """Hand the fans back to the firmware and restore any power step-down."""
+        if self.power.active or self.power._saved:
+            self.power.restore()
         d = self.device()
         if not d:
             return

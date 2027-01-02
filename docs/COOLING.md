@@ -1,6 +1,6 @@
 # Smart Cooling Algorithm
 
-`nitrofan/core.py` implements an opt-in, transparent `Smart` mode alongside `Auto` (firmware), `Custom` (manual duty), and `Max` (100% hardware ceiling). It uses only the Python standard library and kernel `hwmon` temperature sensors—no `/proc` polling and no CPU throttling.
+`nitrofan/core.py` implements an opt-in, transparent `Smart` mode alongside `Auto` (firmware), `Custom` (manual duty), and `Max` (100% hardware ceiling). It uses only the Python standard library and kernel `hwmon` temperature sensors—no `/proc` polling. CPU power step-down is off by default and only runs if explicitly enabled.
 
 Fresh installs keep whatever `pwmN_enable` the hardware is currently using (falling back to `Auto`/`"2"`). `Smart` only activates when explicitly selected by the user.
 
@@ -116,6 +116,18 @@ Safety overrides apply in **every** mode (`Auto`, `Smart`, `Custom`, and `Max`):
 
 ### Hardware Ceiling Flag
 If the rolling CPU average stays at or above `HOT_C = 85°C` while both fans are commanded to `Max` for at least `CEILING_HOLD_S = 15.0` seconds, `Decision.at_hw_ceiling` becomes `True`.
+
+### Secondary Sensor (`temp3_input`)
+`Fans.sys_temp()` monitors `acer-wmi`'s `temp3_input` with a 10-second rolling average (`sys_t`, `sys_avg`). It is shown inside **Cooling details** (not the hero header) as a chassis thermal-soak indicator and does not trigger fan overrides.
+
+### Opt-in Ceiling Power Step-Down (`power_mitigate`)
+When **Step down CPU power at ceiling** is enabled (off by default, stored as `"power_mitigate"` in `settings.json`):
+1. **Stage 1 (`at_hw_ceiling`):** sets `cpufreq/energy_performance_preference` to `balance_power`.
+2. **Stage 2 (still `at_hw_ceiling` after `POWER_STAGE2_HOLD_S = 30.0s`):** sets `intel_pstate/no_turbo = 1` and `energy_performance_preference` to `power` (fallback `balance_power`).
+3. **Restore:** restores original values when `not hot` and `cpu_avg < COOL_C` (`75°C`), when toggled off, on suspend reset, on quit (`restore()`), or on crash/`SIGKILL` via `guard.py` reading `~/.config/nitro-fan/power-state.json` (paths are validated under `sys_root/devices/system/cpu`).
+4. **Failure handling:** partial writes from a failed step are rolled back so cores are not left in mixed EPP states, the error is surfaced cleanly, and retries back off for `POWER_RETRY_BACKOFF_S = 30.0s`.
+
+`data/70-nitro-fan.rules` intentionally does **not** grant write access to `intel_pstate/no_turbo` or `energy_performance_preference` by default. Without a separate udev rule or elevated permissions, enabling `power_mitigate` reports permission denied without crashing.
 
 ## Suspend / Resume Reset
 
